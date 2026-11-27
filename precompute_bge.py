@@ -5,7 +5,8 @@ bge-m3 is a much stronger native-script model than multilingual-e5-small (MTEB(I
 romanized text, so it only ever sees native text; train_phase_b.py maps the romanized views onto these targets.
 
 Output (data/train/): bge_native.npy (pairs then dev, as teacher_native_*.npy), bge_english.npy,
-bge_crops.npy (row 2*i + c = window c of pair i; zero row if the pair has no aligned window), crops.json.
+bge_crops.npy (row 2*i + c = window c of pair i; zero row if the pair has no aligned window), crops.json,
+bge_english_crops.npy + english_crops.json (two 4-16 word windows per English paragraph, short-sentence targets).
 
     python precompute_bge.py
 """
@@ -39,6 +40,18 @@ def crop_spans(pairs: list[dict]) -> list[list]:
     return out
 
 
+def english_windows(texts: list[str]) -> list[str]:
+    out = []
+    for i, t in enumerate(texts):
+        w = t.split()
+        for c in range(2):
+            rng = random.Random(10_000_019 * i + c)
+            k = rng.randint(min(4, len(w)), min(16, len(w)))
+            s = rng.randint(0, len(w) - k)
+            out.append(" ".join(w[s:s + k]))
+    return out
+
+
 @torch.no_grad()
 def encode(model: SentenceTransformer, texts: list[str], name: str) -> np.ndarray:
     t0 = time.time()
@@ -67,6 +80,10 @@ def main() -> None:
         emb = np.zeros((len(crops), 1024), dtype=np.float16)
         emb[have] = encode(model, [crops[i][0] for i in have], f"crops ({len(have)} of {len(crops)})")
         np.save(DATA / "bge_crops.npy", emb)
+    if not (DATA / "bge_english_crops.npy").exists():
+        windows = english_windows(english)
+        (DATA / "english_crops.json").write_text(json.dumps(windows, ensure_ascii=False), encoding="utf-8")
+        np.save(DATA / "bge_english_crops.npy", encode(model, windows, "english windows"))
 
 
 if __name__ == "__main__":

@@ -7,7 +7,9 @@ dimensions differ, so two losses are combined:
   rel:  the student's own cosine similarities, row by row, should correlate (Pearson) with the teacher's, against
         the batch's native paragraphs -- this acts directly on the 384-d space that is used at inference.
 Windows are scored against whole paragraphs (teacher window x paragraph similarities), a retrieval-like signal.
-Checkpoints are chosen on dev data only: teacher agreement on native dev paragraphs, subject to romanized R@1.
+English gets its own paragraphs and 4-16 word windows (short-sentence similarity), scored against English
+paragraphs. Checkpoints are chosen on dev data only: mean teacher agreement on native dev paragraphs and
+held-out English windows, subject to romanized R@1.
 
     python train_phase_b.py --init models/release/indic-e5-small --out models/indic-e5-small-phaseB
 """
@@ -40,14 +42,13 @@ def row_pearson_loss(s: torch.Tensor, t: torch.Tensor, mask_diag: bool) -> torch
 
 
 @torch.no_grad()
-def teacher_agreement(model: SentenceTransformer, dev: list[dict], t_dev: np.ndarray, n: int = 2000) -> float:
-    """Mean row Pearson between the student's and bge-m3's similarity matrices on n native dev paragraphs."""
-    idx = list(range(0, len(dev), max(1, len(dev) // n)))[:n]
+def teacher_agreement(model: SentenceTransformer, texts: list[str], t: np.ndarray) -> float:
+    """Mean row Pearson between the student's and bge-m3's similarity matrices on held-out texts."""
     model.eval()
-    s = torch.cat([embed(model, ["passage: " + dev[i]["native"] for i in idx[j:j + 256]]) for j in range(0, len(idx), 256)])
+    s = torch.cat([embed(model, ["passage: " + x for x in texts[j:j + 256]]) for j in range(0, len(texts), 256)]).float()
     model.train()
-    t = torch.tensor(t_dev[idx], device=s.device, dtype=torch.float32)
-    return 1 - row_pearson_loss((s.float() @ s.float().T), t @ t.T, mask_diag=True).item()
+    t = torch.tensor(np.asarray(t, dtype=np.float32), device=s.device)
+    return 1 - row_pearson_loss(s @ s.T, t @ t.T, mask_diag=True).item()
 
 
 @torch.no_grad()
@@ -64,6 +65,10 @@ def train(args) -> None:
     torch.manual_seed(0)
     pairs, dev = read_jsonl(DATA / "pairs.jsonl"), read_jsonl(DATA / "dev.jsonl")
     english = [r["text"] for r in read_jsonl(DATA / "english.jsonl")]
+    eng_windows = json.loads((DATA / "english_crops.json").read_text(encoding="utf-8"))
+    t_eng_win = np.load(DATA / "bge_english_crops.npy")
+    n_eng = len(english) - args.english_dev  # the last english_dev paragraphs are held out for the dev metric
+    dev_en = list(range(n_eng, len(english)))
     crops = json.loads((DATA / "crops.json").read_text(encoding="utf-8"))
     lexicon = json.loads((DATA / "lexicon.json").read_text(encoding="utf-8"))
     t_nat = np.load(DATA / "bge_native.npy", mmap_mode="r")
@@ -72,6 +77,7 @@ def train(args) -> None:
     n_train = len(pairs)
     t_dev_bge = np.asarray(t_nat[n_train:], dtype=np.float32)
     t_dev_e5 = np.load(DATA / "teacher_native_1.npy")[n_train:]  # for the dev R@1 / e5-drift report
+    agree_idx = list(range(0, len(dev), max(1, len(dev) // 2000)))[:2000]
     crng = random.Random(1)
     dev_crops = [(r["lang"], *c) for r in dev if (c := aligned_crop(r["native"], r["roman"], crng, 2, 5))]
 
@@ -93,7 +99,9 @@ def train(args) -> None:
     def report(step: int) -> dict:
         m = evaluate(model, dev, t_dev_e5, dev_crops)
         m["e5_cos"] = m.pop("native_cos_to_teacher")
-        m["bge_agreement"] = teacher_agreement(model, dev, t_dev_bge)
+        m["bge_agreement"] = teacher_agreement(model, [dev[i]["native"] for i in agree_idx], t_dev_bge[agree_idx])
+        m["bge_agreement_en"] = teacher_agreement(model, [eng_windows[2 * i] for i in dev_en],
+                                                  t_eng_win[[2 * i for i in dev_en]])
         print(f"eval step {step}: {m}", flush=True)
         return m
 
@@ -119,33 +127,38 @@ def train(args) -> None:
             c_rom = [crops[r][1] for _, r in ci]
             c_mix = [casual(code_mix(crops[r][0], crops[r][1], lexicon[lang[k]], rng, args.mix_p), rng, lang[k])
                      for k, r in ci]
-            e_idx = rng.sample(range(len(english)), args.batch_size // 4)
+            e_idx = rng.sample(range(n_eng), args.english_batch)
             te = torch.tensor(t_eng[e_idx], dtype=torch.float32, device="cuda")
             eng = [english[i] for i in e_idx]
+            w_idx = [2 * i + rng.randrange(2) for i in e_idx]
+            tw = torch.tensor(t_eng_win[w_idx], dtype=torch.float32, device="cuda")
+            eng_win = [eng_windows[r] for r in w_idx]
             tnn = tn @ tn.T  # teacher paragraph x paragraph
             tcn = tc @ tn.T  # teacher window x paragraph
 
-            # (texts, projection target, teacher similarity rows, mask diagonal); the reference set for the
-            # student similarities is the batch's native paragraphs (detached after the native view)
+            # (texts, projection target, teacher similarity rows, mask diagonal, compare against, store as):
+            # student similarities are taken against the batch's own paragraphs (native or English), detached
+            # after their view; None = against the view itself
             views = [
-                (nat, tn, tnn, True), (rom, tn, tnn, False),
-                ([casual(r, rng, g) for r, g in zip(rom, lang)], tn, tnn, False),
-                ([casual(m, rng, g) if rng.random() < 0.5 else m for m, g in zip(mix, lang)], tn, tnn, False),
-                (c_nat, tc, tcn, False), (c_rom, tc, tcn, False), (c_mix, tc, tcn, False),
+                (nat, tn, tnn, True, None, "nat"), (rom, tn, tnn, False, "nat", None),
+                ([casual(r, rng, g) for r, g in zip(rom, lang)], tn, tnn, False, "nat", None),
+                ([casual(m, rng, g) if rng.random() < 0.5 else m for m, g in zip(mix, lang)], tn, tnn, False, "nat", None),
+                (c_nat, tc, tcn, False, "nat", None), (c_rom, tc, tcn, False, "nat", None),
+                (c_mix, tc, tcn, False, "nat", None),
+                (eng, te, te @ te.T, True, None, "eng"), (eng_win, tw, tw @ te.T, False, "eng", None),
             ]
             opt.zero_grad(set_to_none=True)
-            loss, ref = 0.0, None
-            for k, (texts, target, t_sim, diag) in enumerate(views + [(eng, te, te @ te.T, True)]):
+            loss, refs = 0.0, {}
+            for texts, target, t_sim, diag, against, store in views:
                 with torch.autocast("cuda", dtype=torch.float16):
                     s = embed(model, [prefix + x for x in texts])
                 s = s.float()  # losses in fp32
                 proj = (1 - F.cosine_similarity(head(s), target, dim=1)).mean()
-                against = s if k in (0, len(views)) else ref  # native and English: themselves; others: the paragraphs
-                rel = row_pearson_loss(s @ against.T, t_sim, diag)
+                rel = row_pearson_loss(s @ (s if against is None else refs[against]).T, t_sim, diag)
                 part = proj + args.rel_weight * rel
                 scaler.scale(part).backward()
-                if k == 0:
-                    ref = s.detach()
+                if store:
+                    refs[store] = s.detach()
                 loss += part.item()
             scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(list(model.parameters()) + list(head.parameters()), 1.0)
@@ -158,13 +171,14 @@ def train(args) -> None:
             if step % args.eval_every == 0 or step == steps:
                 m = report(step)
                 ok = m["roman_to_native_r1"] >= args.min_r1 and m["short_roman_to_native_r1"] >= args.min_short_r1
-                if ok and m["bge_agreement"] > best:
-                    best = m["bge_agreement"]
+                score = (m["bge_agreement"] + m["bge_agreement_en"]) / 2
+                if ok and score > best:
+                    best = score
                     model.max_seq_length = 512  # save with e5's limit, not the training length
                     model.save(str(out_dir))
                     model.max_seq_length = args.max_len
                     (out_dir / "train_state.json").write_text(json.dumps({"step": step, **m, **vars(args)}, indent=1))
-                    print(f"  saved (bge agreement {best:.4f})", flush=True)
+                    print(f"  saved (mean bge agreement native/English {best:.4f})", flush=True)
             if args.max_steps and step >= args.max_steps:
                 return
 
@@ -179,6 +193,8 @@ def main() -> None:
     p.add_argument("--head-lr", type=float, default=1e-3)
     p.add_argument("--rel-weight", type=float, default=1.0)
     p.add_argument("--mix-p", type=float, default=0.6)
+    p.add_argument("--english-batch", type=int, default=64)
+    p.add_argument("--english-dev", type=int, default=1000, help="English paragraphs held out for the dev metric")
     p.add_argument("--max-len", type=int, default=128)
     p.add_argument("--eval-every", type=int, default=500)
     p.add_argument("--log-every", type=int, default=100)
