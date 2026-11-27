@@ -8,6 +8,9 @@ dimensions differ, so two losses are combined:
         the batch's native paragraphs -- this acts directly on the 384-d space that is used at inference.
 Windows are scored against whole paragraphs (teacher window x paragraph similarities), a retrieval-like signal.
 With --web, native web paragraphs (real news/blog text) and their windows are added as native-only views.
+With --parallel, English<->Indic sentence pairs: both sides are pulled to the teacher's English embedding
+(multilingual distillation), and each Indic sentence's similarities to the batch's English sentences follow the
+teacher's (its own translation on top). --en-e5-weight blends multilingual-e5-small into the English targets.
 English gets its own paragraphs and 4-16 word windows (short-sentence similarity), scored against English
 paragraphs. Checkpoints are chosen on dev data only: mean teacher agreement on native dev paragraphs and
 held-out English windows, subject to romanized R@1.
@@ -32,6 +35,15 @@ from augment import aligned_crop, casual, code_mix
 from train_phase_a import DATA, PREFIXES, embed, evaluate, read_jsonl
 
 
+def zrows(m: torch.Tensor) -> torch.Tensor:
+    return (m - m.mean(1, keepdim=True)) / (m.std(1, keepdim=True) + 1e-6)
+
+
+def blend(bge_sim: torch.Tensor, e5_sim: torch.Tensor | None, w: float) -> torch.Tensor:
+    """Row-standardized mix of two teachers' similarity rows (the Pearson loss is per-row scale-free)."""
+    return bge_sim if e5_sim is None or w == 0 else (1 - w) * zrows(bge_sim) + w * zrows(e5_sim)
+
+
 def row_pearson_loss(s: torch.Tensor, t: torch.Tensor, mask_diag: bool) -> torch.Tensor:
     """1 - mean over rows of corr(s_i., t_i.); s, t are (n, m) similarity matrices."""
     if mask_diag:
@@ -50,6 +62,16 @@ def teacher_agreement(model: SentenceTransformer, texts: list[str], t: np.ndarra
     model.train()
     t = torch.tensor(np.asarray(t, dtype=np.float32), device=s.device)
     return 1 - row_pearson_loss(s @ s.T, t @ t.T, mask_diag=True).item()
+
+
+@torch.no_grad()
+def parallel_r1(model: SentenceTransformer, rows: list[dict]) -> float:
+    """English -> Indic sentence retrieval R@1 among held-out parallel pairs (a dev stand-in for bitext mining)."""
+    model.eval()
+    e = torch.cat([embed(model, ["query: " + r["en"] for r in rows[j:j + 256]]) for j in range(0, len(rows), 256)])
+    x = torch.cat([embed(model, ["query: " + r["native"] for r in rows[j:j + 256]]) for j in range(0, len(rows), 256)])
+    model.train()
+    return ((e.float() @ x.float().T).argmax(1) == torch.arange(len(rows), device=e.device)).float().mean().item()
 
 
 @torch.no_grad()
@@ -76,6 +98,15 @@ def train(args) -> None:
     t_nat = np.load(pre("bge_native.npy"), mmap_mode="r")
     t_eng = np.load(DATA / "bge_english.npy")
     t_crop = np.load(pre("bge_crops.npy"), mmap_mode="r")
+    par, t_par_en = [], None
+    if args.parallel:  # English<->Indic pairs: both sides go where the teacher puts the English
+        par = read_jsonl(DATA / args.parallel)
+        t_par_en = np.load(pre("bge_par_en.npy"), mmap_mode="r")
+    n_par = len(par) - (args.par_dev if par else 0)  # the last par_dev pairs are held out for the dev metric
+    e5_eng = e5_win = None
+    if args.en_e5_weight:
+        e5_eng = np.load(DATA / "e5_english.npy")
+        e5_win = np.load(DATA / "e5_english_crops.npy")
     web, t_web, web_win, t_web_win = [], None, [], None
     if args.web:  # native web text: native-only views
         web = [r["text"] for r in read_jsonl(DATA / args.web)]
@@ -112,6 +143,8 @@ def train(args) -> None:
         m["bge_agreement"] = teacher_agreement(model, [dev[i]["native"] for i in agree_idx], t_dev_bge[agree_idx])
         m["bge_agreement_en"] = teacher_agreement(model, [eng_windows[2 * i] for i in dev_en],
                                                   t_eng_win[[2 * i for i in dev_en]])
+        if par:
+            m["par_en_to_native_r1"] = parallel_r1(model, par[n_par:])
         print(f"eval step {step}: {m}", flush=True)
         return m
 
@@ -148,6 +181,14 @@ def train(args) -> None:
                 twp = torch.tensor(np.asarray(t_web[wi], dtype=np.float32), device="cuda")
                 wwi = [2 * i + rng.randrange(2) for i in wi]
                 tww = torch.tensor(np.asarray(t_web_win[wwi], dtype=np.float32), device="cuda")
+            if par:
+                pi = rng.sample(range(n_par), args.par_batch)
+                tpe = torch.tensor(np.asarray(t_par_en[pi], dtype=np.float32), device="cuda")
+            if e5_eng is not None:
+                e5e = torch.tensor(e5_eng[e_idx], dtype=torch.float32, device="cuda")
+                e5w = torch.tensor(e5_win[w_idx], dtype=torch.float32, device="cuda")
+            eng_sim = blend(te @ te.T, e5e @ e5e.T if e5_eng is not None else None, args.en_e5_weight)
+            win_sim = blend(tw @ te.T, e5w @ e5e.T if e5_eng is not None else None, args.en_e5_weight)
             tnn = tn @ tn.T  # teacher paragraph x paragraph
             tcn = tc @ tn.T  # teacher window x paragraph
 
@@ -160,8 +201,11 @@ def train(args) -> None:
                 ([casual(m, rng, g) if rng.random() < 0.5 else m for m, g in zip(mix, lang)], tn, tnn, False, "nat", None),
                 (c_nat, tc, tcn, False, "nat", None), (c_rom, tc, tcn, False, "nat", None),
                 (c_mix, tc, tcn, False, "nat", None),
-                (eng, te, te @ te.T, True, None, "eng"), (eng_win, tw, tw @ te.T, False, "eng", None),
+                (eng, te, eng_sim, True, None, "eng"), (eng_win, tw, win_sim, False, "eng", None),
             ]
+            if par:  # rows: Indic sentence i vs English sentences j, teacher English x English (diagonal = 1)
+                views += [([par[i]["en"] for i in pi], tpe, tpe @ tpe.T, True, None, "par"),
+                          ([par[i]["native"] for i in pi], tpe, tpe @ tpe.T, False, "par", None)]
             if web:
                 views += [([web[i] for i in wi], twp, twp @ twp.T, True, None, "web"),
                           ([web_win[r] for r in wwi], tww, tww @ twp.T, False, "web", None)]
@@ -190,14 +234,15 @@ def train(args) -> None:
             if step % args.eval_every == 0 or step == steps or out_of_time:
                 m = report(step)
                 ok = m["roman_to_native_r1"] >= args.min_r1 and m["short_roman_to_native_r1"] >= args.min_short_r1
-                score = (m["bge_agreement"] + m["bge_agreement_en"]) / 2
+                parts = [m["bge_agreement"], m["bge_agreement_en"]] + ([m["par_en_to_native_r1"]] if par else [])
+                score = sum(parts) / len(parts)
                 if ok and score > best:
                     best = score
                     model.max_seq_length = 512  # save with e5's limit, not the training length
                     model.save(str(out_dir))
                     model.max_seq_length = args.max_len
                     (out_dir / "train_state.json").write_text(json.dumps({"step": step, **m, **vars(args)}, indent=1))
-                    print(f"  saved (mean bge agreement native/English {best:.4f})", flush=True)
+                    print(f"  saved (selection score {best:.4f})", flush=True)
             if (args.max_steps and step >= args.max_steps) or out_of_time:
                 print(f"stopping at step {step} ({'time budget' if out_of_time else 'max steps'})", flush=True)
                 return
@@ -218,6 +263,11 @@ def main() -> None:
     p.add_argument("--prefix", default="", help="teacher file prefix (precompute_bge.py --prefix)")
     p.add_argument("--web", default=None, help="native web paragraphs (jsonl) for native-only views")
     p.add_argument("--web-batch", type=int, default=64)
+    p.add_argument("--parallel", default=None, help="English<->Indic pairs (jsonl) for cross-lingual views")
+    p.add_argument("--par-batch", type=int, default=64)
+    p.add_argument("--par-dev", type=int, default=1000, help="parallel pairs held out for the dev metric")
+    p.add_argument("--en-e5-weight", type=float, default=0.0,
+                   help="weight of multilingual-e5-small in the English similarity targets (0 = bge-m3 only)")
     p.add_argument("--english-dev", type=int, default=1000, help="English paragraphs held out for the dev metric")
     p.add_argument("--max-len", type=int, default=128)
     p.add_argument("--eval-every", type=int, default=500)

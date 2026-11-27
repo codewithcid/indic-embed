@@ -9,6 +9,9 @@ Output (data/train/, names prefixed with --prefix):
   bge_english.npy, english_crops.json, bge_english_crops.npy   English paragraphs and two 4-16 word windows each
                       (shared by all prefixes)
   bge_web.npy, web_crops.json, bge_web_crops.npy   with --web: native web paragraphs and two windows each
+  bge_par_en.npy, bge_par_native.npy   with --parallel: both sides of English<->Indic sentence pairs
+  e5_english.npy, e5_english_crops.npy   with --e5-english: multilingual-e5-small ("query: ") embeddings of the
+                      English paragraphs and windows, the second teacher for English similarity (shared)
 
     python precompute_bge.py                                           # v2 files
     python precompute_bge.py --pairs pairs_all.jsonl --prefix v3_ --web web.jsonl
@@ -71,6 +74,8 @@ def main() -> None:
     ap.add_argument("--pairs", default="pairs.jsonl")
     ap.add_argument("--prefix", default="")
     ap.add_argument("--web", default=None, help="jsonl of native web paragraphs ({'lang', 'text'})")
+    ap.add_argument("--parallel", default=None, help="jsonl of English<->Indic pairs ({'lang', 'en', 'native'})")
+    ap.add_argument("--e5-english", action="store_true", help="also embed English with multilingual-e5-small")
     ap.add_argument("--batch-size", type=int, default=128)
     args = ap.parse_args()
     out = lambda name: DATA / (args.prefix + name)  # noqa: E731
@@ -103,6 +108,20 @@ def main() -> None:
         windows = word_windows(web)
         out("web_crops.json").write_text(json.dumps(windows, ensure_ascii=False), encoding="utf-8")
         np.save(out("bge_web_crops.npy"), enc(windows, "web windows"))
+    if args.parallel and not out("bge_par_native.npy").exists():
+        par = read_jsonl(DATA / args.parallel)
+        np.save(out("bge_par_en.npy"), enc([r["en"] for r in par], "parallel English"))
+        np.save(out("bge_par_native.npy"), enc([r["native"] for r in par], "parallel native"))
+    if args.e5_english and not (DATA / "e5_english_crops.npy").exists():
+        del model
+        torch.cuda.empty_cache()
+        e5 = SentenceTransformer("intfloat/multilingual-e5-small", device="cuda")
+        e5.half()
+        e5.max_seq_length = 128
+        windows = json.loads((DATA / "english_crops.json").read_text(encoding="utf-8"))
+        np.save(DATA / "e5_english.npy", encode(e5, ["query: " + t for t in english], "e5 english", args.batch_size))
+        np.save(DATA / "e5_english_crops.npy",
+                encode(e5, ["query: " + t for t in windows], "e5 english windows", args.batch_size))
 
 
 if __name__ == "__main__":

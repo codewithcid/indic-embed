@@ -5,7 +5,7 @@ from pathlib import Path
 
 FILES = ["augment.py", "train_phase_a.py", "train_phase_b.py", "precompute_bge.py",
          *[f"data/train/{f}" for f in ["pairs.jsonl", "pairs_v3.jsonl", "web.jsonl", "dev.jsonl", "english.jsonl",
-                                       "lexicon.json"]],
+                                       "lexicon.json", "parallel.jsonl"]],
          *[str(p.as_posix()) for p in Path("models/release/indic-e5-small").rglob("*")
            if p.is_file() and "onnx" not in p.parts]]
 out = Path("kaggle/bundle")

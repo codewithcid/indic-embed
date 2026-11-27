@@ -13,7 +13,7 @@ from pathlib import Path
 
 TRAIN_ARGS = ["--init", "models/release/indic-e5-small", "--batch-size", "128", "--english-batch", "128",
               "--web-batch", "128", "--epochs", "2", "--eval-every", "1000", "--log-every", "100",
-              "--max-minutes", "540"]
+              "--max-minutes", "540", "--parallel", "parallel.jsonl", "--par-batch", "128", "--en-e5-weight", "0.5"]
 
 src = next(p.parent for p in Path("/kaggle/input").rglob("manifest.json"))
 work = Path("/kaggle/working/indic-embed")
@@ -46,6 +46,6 @@ def run(log: str, *args: str) -> None:
 
 
 run("precompute.log", "precompute_bge.py", "--pairs", "pairs_all.jsonl", "--prefix", "v3_", "--web", "web.jsonl",
-    "--batch-size", "256")
+    "--parallel", "parallel.jsonl", "--e5-english", "--batch-size", "256")
 run("train.log", "train_phase_b.py", "--pairs", "pairs_all.jsonl", "--prefix", "v3_", "--web", "web.jsonl",
     "--out", str(out / "indic-e5-small-v3"), *TRAIN_ARGS)
