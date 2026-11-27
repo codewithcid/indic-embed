@@ -13,7 +13,9 @@ from pathlib import Path
 
 TRAIN_ARGS = ["--init", "models/release/indic-e5-small", "--batch-size", "128", "--english-batch", "128",
               "--web-batch", "128", "--epochs", "2", "--eval-every", "1000", "--log-every", "100",
-              "--max-minutes", "540", "--parallel", "parallel.jsonl", "--par-batch", "128", "--en-e5-weight", "0.5"]
+              "--parallel", "parallel.jsonl", "--par-batch", "128", "--en-e5-weight", "0.5"]
+SESSION_HOURS = 5.6  # the GPU quota reports 21600 s; stay under it with the final eval/save included
+T_START = time.time()
 
 src = next(p.parent for p in Path("/kaggle/input").rglob("manifest.json"))
 work = Path("/kaggle/working/indic-embed")
@@ -47,5 +49,7 @@ def run(log: str, *args: str) -> None:
 
 run("precompute.log", "precompute_bge.py", "--pairs", "pairs_all.jsonl", "--prefix", "v3_", "--web", "web.jsonl",
     "--parallel", "parallel.jsonl", "--e5-english", "--batch-size", "256")
+budget = int((SESSION_HOURS * 3600 - (time.time() - T_START)) / 60 - 20)  # minutes left for training, with margin
+print(f"training budget: {budget} min", flush=True)
 run("train.log", "train_phase_b.py", "--pairs", "pairs_all.jsonl", "--prefix", "v3_", "--web", "web.jsonl",
-    "--out", str(out / "indic-e5-small-v3"), *TRAIN_ARGS)
+    "--out", str(out / "indic-e5-small-v3"), "--max-minutes", str(budget), *TRAIN_ARGS)

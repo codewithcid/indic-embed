@@ -132,8 +132,9 @@ def train(args) -> None:
                              {"params": head.parameters(), "lr": args.head_lr}], weight_decay=0.01)
     steps = args.epochs * (n_train // args.batch_size)
     warmup = int(0.05 * steps)
+    plan = {"steps": steps}  # with --max-minutes, shrunk after 50 steps so the LR decays to 0 within the budget
     sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: min(1.0, (s + 1) / warmup) * max(0.0, (steps - s) / max(1, steps - warmup)))
+        opt, lambda s: min(1.0, (s + 1) / warmup) * max(0.0, (plan["steps"] - s) / max(1, plan["steps"] - warmup)))
     scaler = torch.amp.GradScaler("cuda")
 
     def report(step: int) -> dict:
@@ -228,10 +229,17 @@ def train(args) -> None:
             scaler.update()
             sched.step()
             step += 1
+            if step == 50 and args.max_minutes:
+                per_step = (time.time() - t0) / step
+                evals = 60 * (steps // args.eval_every + 1)  # rough allowance for the periodic evaluations
+                fit = int((args.max_minutes * 60 - evals) / per_step)
+                if fit < plan["steps"]:
+                    plan["steps"] = max(fit, warmup + 100)
+                    print(f"time budget: {per_step:.2f}s/step -> {plan['steps']} of {steps} steps", flush=True)
             if step % args.log_every == 0:
                 print(f"step {step}/{steps} loss {loss:.4f} ({(time.time() - t0) / step:.2f}s/step)", flush=True)
-            out_of_time = args.max_minutes and (time.time() - t0) / 60 > args.max_minutes
-            if step % args.eval_every == 0 or step == steps or out_of_time:
+            out_of_time = (args.max_minutes and (time.time() - t0) / 60 > args.max_minutes) or step >= plan["steps"]
+            if step % args.eval_every == 0 or step == plan["steps"] or out_of_time:
                 m = report(step)
                 ok = m["roman_to_native_r1"] >= args.min_r1 and m["short_roman_to_native_r1"] >= args.min_short_r1
                 parts = [m["bge_agreement"], m["bge_agreement_en"]] + ([m["par_en_to_native_r1"]] if par else [])
