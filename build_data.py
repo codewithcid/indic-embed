@@ -34,22 +34,36 @@ def paragraphs(text: str) -> list[str]:
     return [p.strip() for p in text.split("\n") if p.strip()]
 
 
-def pairs_for(lang: str, want: int):
+def shard_pairs(lang: str, shard: str, want: int):
+    """Up to about `want` aligned (native, romanized) paragraphs from one synthetic shard."""
     roman_cfg = lang.split("_")[0] + "_Latn"
+    got = 0
+    for nat, rom in zip(shard_rows(lang, shard), shard_rows(roman_cfg, shard)):
+        if nat["doc_id"] != rom["doc_id"]:
+            raise ValueError(f"{lang} {shard}: rows out of alignment")
+        pn, pr = paragraphs(nat["text"]), paragraphs(rom["text"])
+        if len(pn) != len(pr):
+            continue
+        for a, b in zip(pn, pr):
+            if 20 <= len(a) <= 600 and len(b) >= 10:
+                yield a, b
+                got += 1
+        if got >= want:
+            break
+
+
+def pairs_for(lang: str, want: int):
     for shard in SHARDS:
-        got = 0
-        for nat, rom in zip(shard_rows(lang, shard), shard_rows(roman_cfg, shard)):
-            if nat["doc_id"] != rom["doc_id"]:
-                raise ValueError(f"{lang} {shard}: rows out of alignment")
-            pn, pr = paragraphs(nat["text"]), paragraphs(rom["text"])
-            if len(pn) != len(pr):
-                continue
-            for a, b in zip(pn, pr):
-                if 20 <= len(a) <= 600 and len(b) >= 10:
-                    yield a, b
-                    got += 1
-            if got >= want // len(SHARDS):
-                break
+        yield from shard_pairs(lang, shard, want // len(SHARDS))
+
+
+def read_dev_train_natives() -> set[str]:
+    """Native paragraphs already in pairs.jsonl / dev.jsonl (for deduplicating new data)."""
+    out = set()
+    for name in ["pairs.jsonl", "dev.jsonl"]:
+        for line in (OUT / name).open(encoding="utf-8"):
+            out.add(json.loads(line)["native"])
+    return out
 
 
 def english(n: int) -> list[str]:

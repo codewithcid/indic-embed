@@ -7,6 +7,7 @@ dimensions differ, so two losses are combined:
   rel:  the student's own cosine similarities, row by row, should correlate (Pearson) with the teacher's, against
         the batch's native paragraphs -- this acts directly on the 384-d space that is used at inference.
 Windows are scored against whole paragraphs (teacher window x paragraph similarities), a retrieval-like signal.
+With --web, native web paragraphs (real news/blog text) and their windows are added as native-only views.
 English gets its own paragraphs and 4-16 word windows (short-sentence similarity), scored against English
 paragraphs. Checkpoints are chosen on dev data only: mean teacher agreement on native dev paragraphs and
 held-out English windows, subject to romanized R@1.
@@ -63,20 +64,28 @@ def lstsq_head(model: SentenceTransformer, texts: list[str], targets: np.ndarray
 def train(args) -> None:
     rng = random.Random(0)
     torch.manual_seed(0)
-    pairs, dev = read_jsonl(DATA / "pairs.jsonl"), read_jsonl(DATA / "dev.jsonl")
+    pairs, dev = read_jsonl(DATA / args.pairs), read_jsonl(DATA / "dev.jsonl")
+    pre = lambda name: DATA / (args.prefix + name)  # noqa: E731
     english = [r["text"] for r in read_jsonl(DATA / "english.jsonl")]
     eng_windows = json.loads((DATA / "english_crops.json").read_text(encoding="utf-8"))
     t_eng_win = np.load(DATA / "bge_english_crops.npy")
     n_eng = len(english) - args.english_dev  # the last english_dev paragraphs are held out for the dev metric
     dev_en = list(range(n_eng, len(english)))
-    crops = json.loads((DATA / "crops.json").read_text(encoding="utf-8"))
+    crops = json.loads(pre("crops.json").read_text(encoding="utf-8"))
     lexicon = json.loads((DATA / "lexicon.json").read_text(encoding="utf-8"))
-    t_nat = np.load(DATA / "bge_native.npy", mmap_mode="r")
+    t_nat = np.load(pre("bge_native.npy"), mmap_mode="r")
     t_eng = np.load(DATA / "bge_english.npy")
-    t_crop = np.load(DATA / "bge_crops.npy", mmap_mode="r")
+    t_crop = np.load(pre("bge_crops.npy"), mmap_mode="r")
+    web, t_web, web_win, t_web_win = [], None, [], None
+    if args.web:  # native web text: native-only views
+        web = [r["text"] for r in read_jsonl(DATA / args.web)]
+        t_web = np.load(pre("bge_web.npy"), mmap_mode="r")
+        web_win = json.loads(pre("web_crops.json").read_text(encoding="utf-8"))
+        t_web_win = np.load(pre("bge_web_crops.npy"), mmap_mode="r")
     n_train = len(pairs)
     t_dev_bge = np.asarray(t_nat[n_train:], dtype=np.float32)
-    t_dev_e5 = np.load(DATA / "teacher_native_1.npy")[n_train:]  # for the dev R@1 / e5-drift report
+    e5_file = DATA / "teacher_native_1.npy"  # e5 drift report, only when it matches these pairs
+    t_dev_e5 = np.load(e5_file, mmap_mode="r")[n_train:] if args.pairs == "pairs.jsonl" and e5_file.exists() else None
     agree_idx = list(range(0, len(dev), max(1, len(dev) // 2000)))[:2000]
     crng = random.Random(1)
     dev_crops = [(r["lang"], *c) for r in dev if (c := aligned_crop(r["native"], r["roman"], crng, 2, 5))]
@@ -98,7 +107,8 @@ def train(args) -> None:
 
     def report(step: int) -> dict:
         m = evaluate(model, dev, t_dev_e5, dev_crops)
-        m["e5_cos"] = m.pop("native_cos_to_teacher")
+        if "native_cos_to_teacher" in m:
+            m["e5_cos"] = m.pop("native_cos_to_teacher")
         m["bge_agreement"] = teacher_agreement(model, [dev[i]["native"] for i in agree_idx], t_dev_bge[agree_idx])
         m["bge_agreement_en"] = teacher_agreement(model, [eng_windows[2 * i] for i in dev_en],
                                                   t_eng_win[[2 * i for i in dev_en]])
@@ -133,6 +143,11 @@ def train(args) -> None:
             w_idx = [2 * i + rng.randrange(2) for i in e_idx]
             tw = torch.tensor(t_eng_win[w_idx], dtype=torch.float32, device="cuda")
             eng_win = [eng_windows[r] for r in w_idx]
+            if web:
+                wi = rng.sample(range(len(web)), args.web_batch)
+                twp = torch.tensor(np.asarray(t_web[wi], dtype=np.float32), device="cuda")
+                wwi = [2 * i + rng.randrange(2) for i in wi]
+                tww = torch.tensor(np.asarray(t_web_win[wwi], dtype=np.float32), device="cuda")
             tnn = tn @ tn.T  # teacher paragraph x paragraph
             tcn = tc @ tn.T  # teacher window x paragraph
 
@@ -147,6 +162,9 @@ def train(args) -> None:
                 (c_mix, tc, tcn, False, "nat", None),
                 (eng, te, te @ te.T, True, None, "eng"), (eng_win, tw, tw @ te.T, False, "eng", None),
             ]
+            if web:
+                views += [([web[i] for i in wi], twp, twp @ twp.T, True, None, "web"),
+                          ([web_win[r] for r in wwi], tww, tww @ twp.T, False, "web", None)]
             opt.zero_grad(set_to_none=True)
             loss, refs = 0.0, {}
             for texts, target, t_sim, diag, against, store in views:
@@ -168,7 +186,8 @@ def train(args) -> None:
             step += 1
             if step % args.log_every == 0:
                 print(f"step {step}/{steps} loss {loss:.4f} ({(time.time() - t0) / step:.2f}s/step)", flush=True)
-            if step % args.eval_every == 0 or step == steps:
+            out_of_time = args.max_minutes and (time.time() - t0) / 60 > args.max_minutes
+            if step % args.eval_every == 0 or step == steps or out_of_time:
                 m = report(step)
                 ok = m["roman_to_native_r1"] >= args.min_r1 and m["short_roman_to_native_r1"] >= args.min_short_r1
                 score = (m["bge_agreement"] + m["bge_agreement_en"]) / 2
@@ -179,7 +198,8 @@ def train(args) -> None:
                     model.max_seq_length = args.max_len
                     (out_dir / "train_state.json").write_text(json.dumps({"step": step, **m, **vars(args)}, indent=1))
                     print(f"  saved (mean bge agreement native/English {best:.4f})", flush=True)
-            if args.max_steps and step >= args.max_steps:
+            if (args.max_steps and step >= args.max_steps) or out_of_time:
+                print(f"stopping at step {step} ({'time budget' if out_of_time else 'max steps'})", flush=True)
                 return
 
 
@@ -194,11 +214,16 @@ def main() -> None:
     p.add_argument("--rel-weight", type=float, default=1.0)
     p.add_argument("--mix-p", type=float, default=0.6)
     p.add_argument("--english-batch", type=int, default=64)
+    p.add_argument("--pairs", default="pairs.jsonl", help="aligned pairs file in data/train")
+    p.add_argument("--prefix", default="", help="teacher file prefix (precompute_bge.py --prefix)")
+    p.add_argument("--web", default=None, help="native web paragraphs (jsonl) for native-only views")
+    p.add_argument("--web-batch", type=int, default=64)
     p.add_argument("--english-dev", type=int, default=1000, help="English paragraphs held out for the dev metric")
     p.add_argument("--max-len", type=int, default=128)
     p.add_argument("--eval-every", type=int, default=500)
     p.add_argument("--log-every", type=int, default=100)
     p.add_argument("--max-steps", type=int, default=0)
+    p.add_argument("--max-minutes", type=float, default=0, help="stop (after a final eval/save) past this budget")
     p.add_argument("--min-r1", type=float, default=0.97, help="dev roman->native R@1 a checkpoint must keep")
     p.add_argument("--min-short-r1", type=float, default=0.88, help="dev short-window R@1 a checkpoint must keep")
     train(p.parse_args())

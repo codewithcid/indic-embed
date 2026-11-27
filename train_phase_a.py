@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import random
 import time
 from pathlib import Path
@@ -75,10 +74,13 @@ def evaluate(model: SentenceTransformer, dev: list[dict], t_dev: np.ndarray, dev
                          for j in range(0, len(idx), 128)])
         sims = rom @ nat.T
         out["r1"].append((sims.argmax(1) == torch.arange(len(idx), device=sims.device)).float().mean().item())
-        teacher = torch.tensor(t_dev[idx], device=nat.device, dtype=nat.dtype)
-        out["drift"].append((nat * teacher).sum(1).mean().item())
+        if t_dev is not None:
+            teacher = torch.tensor(t_dev[idx], device=nat.device, dtype=nat.dtype)
+            out["drift"].append((nat * teacher).sum(1).mean().item())
     model.train()
-    m = {"roman_to_native_r1": float(np.mean(out["r1"])), "native_cos_to_teacher": float(np.mean(out["drift"]))}
+    m = {"roman_to_native_r1": float(np.mean(out["r1"]))}
+    if out["drift"]:
+        m["native_cos_to_teacher"] = float(np.mean(out["drift"]))
     if out["short"]:
         m["short_roman_to_native_r1"] = float(np.mean(out["short"]))
     return m

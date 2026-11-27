@@ -1,0 +1,13 @@
+{
+  "id": "cidcodes/indic-e5-small-v3-train",
+  "title": "indic-e5-small-v3-train",
+  "code_file": "run.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "dataset_sources": ["cidcodes/indic-embed-v3"],
+  "competition_sources": [],
+  "kernel_sources": []
+}
