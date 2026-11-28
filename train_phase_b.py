@@ -8,6 +8,8 @@ dimensions differ, so two losses are combined:
         the batch's native paragraphs -- this acts directly on the 384-d space that is used at inference.
 Windows are scored against whole paragraphs (teacher window x paragraph similarities), a retrieval-like signal.
 With --web, native web paragraphs (real news/blog text) and their windows are added as native-only views.
+Crash-safe: at every evaluation the full training state goes to <out>.resume.pt; rerunning the same command
+continues from there (the file is removed when training finishes).
 With --parallel, English<->Indic sentence pairs: both sides are pulled to the teacher's English embedding
 (multilingual distillation), and each Indic sentence's similarities to the batch's English sentences follow the
 teacher's (its own translation on top). --en-e5-weight blends multilingual-e5-small into the English targets.
@@ -150,12 +152,40 @@ def train(args) -> None:
         return m
 
     print(f"{n_train} pairs, {steps} steps, warmup {warmup}", flush=True)
-    report(0)
     best, step, t0, out_dir = -1.0, 0, time.time(), Path(args.out)
-    for _ in range(args.epochs):
-        order = list(range(n_train))
-        rng.shuffle(order)
-        for b in range(0, n_train - args.batch_size + 1, args.batch_size):
+    resume_file = Path(str(out_dir) + ".resume.pt")
+    start_epoch, start_b, order = 0, 0, None
+    if resume_file.exists():  # continue a crashed run exactly where its last evaluation left it
+        st = torch.load(resume_file, map_location="cuda", weights_only=False)
+        model.load_state_dict(st["model"])
+        head.load_state_dict(st["head"])
+        opt.load_state_dict(st["opt"])
+        sched.load_state_dict(st["sched"])
+        scaler.load_state_dict(st["scaler"])
+        rng.setstate(st["rng"])
+        torch.set_rng_state(st["torch_rng"].cpu())  # dropout
+        torch.cuda.set_rng_state(st["cuda_rng"].cpu())
+        best, step, plan["steps"] = st["best"], st["step"], st["plan_steps"]
+        start_epoch, start_b, order = st["epoch"], st["b"], st["order"]
+        print(f"resumed from {resume_file} at step {step} (best {best:.4f})", flush=True)
+    else:
+        report(0)
+    step0 = step
+
+    def save_resume(epoch: int, b: int, order: list[int]) -> None:
+        tmp = resume_file.with_suffix(".tmp")
+        torch.save({"model": model.state_dict(), "head": head.state_dict(), "opt": opt.state_dict(),
+                    "sched": sched.state_dict(), "scaler": scaler.state_dict(), "rng": rng.getstate(),
+                    "torch_rng": torch.get_rng_state(), "cuda_rng": torch.cuda.get_rng_state(),
+                    "best": best, "step": step, "plan_steps": plan["steps"], "epoch": epoch, "b": b,
+                    "order": order}, tmp)
+        tmp.replace(resume_file)
+
+    for epoch in range(start_epoch, args.epochs):
+        if order is None:
+            order = list(range(n_train))
+            rng.shuffle(order)
+        for b in range(start_b, n_train - args.batch_size + 1, args.batch_size):
             idx = order[b:b + args.batch_size]
             prefix = PREFIXES[rng.randrange(2)]
             tn = torch.tensor(np.asarray(t_nat[idx], dtype=np.float32), device="cuda")
@@ -237,7 +267,8 @@ def train(args) -> None:
                     plan["steps"] = max(fit, warmup + 100)
                     print(f"time budget: {per_step:.2f}s/step -> {plan['steps']} of {steps} steps", flush=True)
             if step % args.log_every == 0:
-                print(f"step {step}/{steps} loss {loss:.4f} ({(time.time() - t0) / step:.2f}s/step)", flush=True)
+                print(f"step {step}/{steps} loss {loss:.4f} ({(time.time() - t0) / (step - step0):.2f}s/step)",
+                      flush=True)
             out_of_time = (args.max_minutes and (time.time() - t0) / 60 > args.max_minutes) or step >= plan["steps"]
             if step % args.eval_every == 0 or step == plan["steps"] or out_of_time:
                 m = report(step)
@@ -251,9 +282,13 @@ def train(args) -> None:
                     model.max_seq_length = args.max_len
                     (out_dir / "train_state.json").write_text(json.dumps({"step": step, **m, **vars(args)}, indent=1))
                     print(f"  saved (selection score {best:.4f})", flush=True)
+                save_resume(epoch, b + args.batch_size, order)
             if (args.max_steps and step >= args.max_steps) or out_of_time:
                 print(f"stopping at step {step} ({'time budget' if out_of_time else 'max steps'})", flush=True)
+                resume_file.unlink(missing_ok=True)
                 return
+        order, start_b = None, 0
+    resume_file.unlink(missing_ok=True)
 
 
 def main() -> None:
