@@ -1,0 +1,125 @@
+{
+ "model": "local/indic-e5-small-v3local",
+ "dakshina": {
+  "bn": {
+   "n": 2000,
+   "roman_to_native": {
+    "recall@1": 0.9455,
+    "mrr@10": 0.9601970238095238
+   },
+   "native_to_roman": {
+    "recall@1": 0.929,
+    "mrr@10": 0.9468573412698413
+   }
+  },
+  "gu": {
+   "n": 2000,
+   "roman_to_native": {
+    "recall@1": 0.9525,
+    "mrr@10": 0.9647079365079365
+   },
+   "native_to_roman": {
+    "recall@1": 0.95,
+    "mrr@10": 0.9644613095238095
+   }
+  },
+  "hi": {
+   "n": 2000,
+   "roman_to_native": {
+    "recall@1": 0.9745,
+    "mrr@10": 0.9816069444444445
+   },
+   "native_to_roman": {
+    "recall@1": 0.9655,
+    "mrr@10": 0.9761287698412698
+   }
+  },
+  "kn": {
+   "n": 2000,
+   "roman_to_native": {
+    "recall@1": 0.9415,
+    "mrr@10": 0.9570571428571428
+   },
+   "native_to_roman": {
+    "recall@1": 0.9335,
+    "mrr@10": 0.9532434523809524
+   }
+  },
+  "ml": {
+   "n": 2000,
+   "roman_to_native": {
+    "recall@1": 0.8895,
+    "mrr@10": 0.9151819444444445
+   },
+   "native_to_roman": {
+    "recall@1": 0.892,
+    "mrr@10": 0.9182123015873016
+   }
+  },
+  "mr": {
+   "n": 2000,
+   "roman_to_native": {
+    "recall@1": 0.933,
+    "mrr@10": 0.950708134920635
+   },
+   "native_to_roman": {
+    "recall@1": 0.93,
+    "mrr@10": 0.9485222222222223
+   }
+  },
+  "pa": {
+   "n": 2000,
+   "roman_to_native": {
+    "recall@1": 0.9395,
+    "mrr@10": 0.9544857142857143
+   },
+   "native_to_roman": {
+    "recall@1": 0.923,
+    "mrr@10": 0.942806746031746
+   }
+  },
+  "ta": {
+   "n": 2000,
+   "roman_to_native": {
+    "recall@1": 0.819,
+    "mrr@10": 0.8570363095238095
+   },
+   "native_to_roman": {
+    "recall@1": 0.8195,
+    "mrr@10": 0.8624968253968255
+   }
+  },
+  "te": {
+   "n": 2000,
+   "roman_to_native": {
+    "recall@1": 0.877,
+    "mrr@10": 0.9062781746031746
+   },
+   "native_to_roman": {
+    "recall@1": 0.8795,
+    "mrr@10": 0.9086984126984128
+   }
+  },
+  "ur": {
+   "n": 2000,
+   "roman_to_native": {
+    "recall@1": 0.891,
+    "mrr@10": 0.9216587301587301
+   },
+   "native_to_roman": {
+    "recall@1": 0.89,
+    "mrr@10": 0.922075
+   }
+  }
+ },
+ "tanglish_sts": {
+  "n": 325,
+  "spearman": 0.7570766521173478
+ },
+ "summary": {
+  "dakshina_roman_to_native_r1": 0.9163,
+  "dakshina_native_to_roman_r1": 0.9112,
+  "tanglish_sts_spearman": 0.7570766521173478,
+  "seconds": 169.05394172668457
+ }
+}
