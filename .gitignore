@@ -13,3 +13,4 @@ mteb_submission/mteb_pr_*.md
 .venv-kaggle/
 kaggle/out/
 kaggle/bundle/
+.venv-modal/
