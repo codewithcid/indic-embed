@@ -77,6 +77,7 @@ def main() -> None:
     ap.add_argument("--parallel", default=None, help="jsonl of English<->Indic pairs ({'lang', 'en', 'native'})")
     ap.add_argument("--e5-english", action="store_true", help="also embed English with multilingual-e5-small")
     ap.add_argument("--batch-size", type=int, default=128)
+    ap.add_argument("--par-prefix", default=None, help="file prefix for the parallel targets (default: --prefix)")
     args = ap.parse_args()
     out = lambda name: DATA / (args.prefix + name)  # noqa: E731
     pairs = read_jsonl(DATA / args.pairs)
@@ -108,10 +109,11 @@ def main() -> None:
         windows = word_windows(web)
         out("web_crops.json").write_text(json.dumps(windows, ensure_ascii=False), encoding="utf-8")
         np.save(out("bge_web_crops.npy"), enc(windows, "web windows"))
-    if args.parallel and not out("bge_par_native.npy").exists():
+    par_out = lambda name: DATA / ((args.prefix if args.par_prefix is None else args.par_prefix) + name)  # noqa: E731
+    if args.parallel and not par_out("bge_par_native.npy").exists():
         par = read_jsonl(DATA / args.parallel)
-        np.save(out("bge_par_en.npy"), enc([r["en"] for r in par], "parallel English"))
-        np.save(out("bge_par_native.npy"), enc([r["native"] for r in par], "parallel native"))
+        np.save(par_out("bge_par_en.npy"), enc([r["en"] for r in par], "parallel English"))
+        np.save(par_out("bge_par_native.npy"), enc([r["native"] for r in par], "parallel native"))
     if args.e5_english and not (DATA / "e5_english_crops.npy").exists():
         del model
         torch.cuda.empty_cache()

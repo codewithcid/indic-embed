@@ -5,6 +5,8 @@ The code is baked into the image from this checkout, so local edits apply to the
 
     modal run cloud/modal_app.py::upload                       # once: text data + init model (~1 GB)
     modal run --detach cloud/modal_app.py::precompute          # once: bge-m3 targets for the v3 data
+    modal run cloud/modal_app.py::upload --files parallel_v4.jsonl
+    modal run --detach cloud/modal_app.py::precompute --args="--prefix v3_ --pairs pairs_all.jsonl --parallel parallel_v4.jsonl --par-prefix v4_ --batch-size 256"
     modal run --detach cloud/modal_app.py::train --name v3-b128 --args "--batch-size 128 ..."
     modal run cloud/modal_app.py::download --name v3-b128      # -> models/indic-e5-small-v3-b128
 
@@ -56,7 +58,10 @@ def run(log: str, script: str, *args: str) -> None:
 
 
 @app.function(image=image, volumes={"/vol": vol}, gpu="L4", timeout=4 * 3600)
-def precompute_remote() -> None:
+def precompute_remote(args: list[str]) -> None:
+    if args:  # e.g. only the parallel targets for a new parallel file (precompute_bge.py --par-prefix)
+        run("precompute_extra.log", "precompute_bge.py", *args)
+        return
     d = Path(W, "data/train")
     with open(d / "pairs_all.jsonl", "w", encoding="utf-8") as f:
         for name in ["pairs.jsonl", "pairs_v3.jsonl"]:
@@ -64,7 +69,7 @@ def precompute_remote() -> None:
     run("precompute_v3.log", "precompute_bge.py", *V3_PRECOMPUTE)
 
 
-@app.function(image=image, volumes={"/vol": vol}, gpu="L4", timeout=10 * 3600, retries=2)
+@app.function(image=image, volumes={"/vol": vol}, gpu="L4", cpu=4.0, timeout=10 * 3600, retries=2)
 def train_remote(name: str, args: list[str]) -> None:
     subprocess.run("nvidia-smi --query-gpu=name,memory.total --format=csv", shell=True)
     run(f"train_{name}.log", "train_phase_b.py", "--init", INIT, "--out", f"models/indic-e5-small-{name}",
@@ -72,8 +77,14 @@ def train_remote(name: str, args: list[str]) -> None:
 
 
 @app.local_entrypoint()
-def upload() -> None:
+def upload(files: str = "") -> None:
+    """All of DATA + the init model, or only the given comma-separated data/train files."""
     with vol.batch_upload(force=True) as b:
+        if files:
+            for f in files.split(","):
+                b.put_file(ROOT / "data/train" / f, f"/w/data/train/{f}")
+            print("uploaded", files)
+            return
         for f in DATA:
             b.put_file(ROOT / "data/train" / f, f"/w/data/train/{f}")
         for p in (ROOT / INIT).rglob("*"):
@@ -83,8 +94,8 @@ def upload() -> None:
 
 
 @app.local_entrypoint()
-def precompute() -> None:
-    precompute_remote.remote()
+def precompute(args: str = "") -> None:
+    precompute_remote.remote(args.split())
 
 
 @app.local_entrypoint()

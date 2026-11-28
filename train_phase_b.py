@@ -103,7 +103,8 @@ def train(args) -> None:
     par, t_par_en = [], None
     if args.parallel:  # English<->Indic pairs: both sides go where the teacher puts the English
         par = read_jsonl(DATA / args.parallel)
-        t_par_en = np.load(pre("bge_par_en.npy"), mmap_mode="r")
+        t_par_en = np.load(DATA / ((args.prefix if args.par_prefix is None else args.par_prefix) + "bge_par_en.npy"),
+                           mmap_mode="r")
     n_par = len(par) - (args.par_dev if par else 0)  # the last par_dev pairs are held out for the dev metric
     e5_eng = e5_win = None
     if args.en_e5_weight:
@@ -308,6 +309,7 @@ def main() -> None:
     p.add_argument("--web-batch", type=int, default=64)
     p.add_argument("--parallel", default=None, help="English<->Indic pairs (jsonl) for cross-lingual views")
     p.add_argument("--par-batch", type=int, default=64)
+    p.add_argument("--par-prefix", default=None, help="teacher file prefix for the parallel targets (default: --prefix)")
     p.add_argument("--par-dev", type=int, default=1000, help="parallel pairs held out for the dev metric")
     p.add_argument("--en-e5-weight", type=float, default=0.0,
                    help="weight of multilingual-e5-small in the English similarity targets (0 = bge-m3 only)")
