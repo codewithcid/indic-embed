@@ -43,8 +43,8 @@ indic_e5_small = ModelMeta(
     model_type=["dense"],
     languages=INDIC_E5_LANGUAGES,
     open_weights=True,
-    revision="REVISION_V2",
-    release_date="RELEASE_DATE_V2",
+    revision="ffd733c5a6bf7176ac423d683da51a1fae3462a8",
+    release_date="2026-11-29",
     n_parameters=46_805_376,
     n_embedding_parameters=25_165_824,
     memory_usage_mb=179,
@@ -58,7 +58,7 @@ indic_e5_small = ModelMeta(
     public_training_code="https://github.com/codewithcid/indic-embed",
     public_training_data="https://huggingface.co/datasets/ai4bharat/sangraha",
     # vocabulary-trimmed multilingual-e5-small, distilled from itself and from bge-m3 (teachers' data inherited)
-    # on Sangraha and PMIndia, neither an MTEB dataset
+    # on Sangraha, PMIndia and BPCC-Human (none an MTEB dataset; decontaminated against MTEB(Indic))
     training_datasets=ME5_TRAINING_DATA | bge_m3_training_data,
     adapted_from="intfloat/multilingual-e5-small",
 )
