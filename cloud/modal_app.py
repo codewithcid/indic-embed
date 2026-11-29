@@ -95,12 +95,15 @@ def upload(files: str = "") -> None:
 
 @app.local_entrypoint()
 def precompute(args: str = "") -> None:
-    precompute_remote.remote(args.split())
+    print("spawned", precompute_remote.spawn(args.split()).object_id)
 
 
 @app.local_entrypoint()
 def train(name: str, args: str = "", gpu: str = "L4") -> None:
-    train_remote.with_options(gpu=gpu).remote(name, args.split())
+    # spawn, not remote: a killed client cancels a pending .remote() call even with --detach;
+    # --detach keeps the app up until the spawned call finishes
+    call = train_remote.with_options(gpu=gpu).spawn(name, args.split())
+    print("spawned", call.object_id)
 
 
 @app.local_entrypoint()

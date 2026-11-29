@@ -24,6 +24,8 @@ PARAMS_M = {
     "cidcodes/indic-e5-small": 46.8,  # = phaseA3 as published (max_seq_length 512)
     "local/indic-e5-small-phaseB": 46.8, "local/indic-e5-small-phaseB2": 46.8, "local/indic-e5-small-phaseB3": 46.8,
     "local/indic-e5-small-v3local": 46.8,
+    "local/indic-e5-small-v3-b128-e2": 46.8,
+    "local/indic-e5-small-v3-e2": 46.8,
 }
 
 
