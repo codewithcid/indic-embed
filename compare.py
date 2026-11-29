@@ -26,6 +26,7 @@ PARAMS_M = {
     "local/indic-e5-small-v3local": 46.8,
     "local/indic-e5-small-v3-b128-e2": 46.8,
     "local/indic-e5-small-v3-e2": 46.8,
+    "local/indic-e5-small-v4": 46.8,
 }
 
 
