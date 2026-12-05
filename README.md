@@ -46,6 +46,10 @@ against the 20 MTEB(Indic) tasks (exact match or a shared word 8-gram, see `buil
    cosine 0.994; the FFN projections with activation outliers stay fp32, chosen on a calibration slice), checked
    against transformers.js (`demo/node-check`).
 6. **MTEB submission** (`mteb_submission/`): the ModelMeta and the runner used for the leaderboard results.
+   Both versions are on the [MTEB leaderboard](https://huggingface.co/spaces/mteb/leaderboard): ModelMeta in
+   [mteb#6014](https://github.com/embeddings-benchmark/mteb/pull/6014) and
+   [mteb#6033](https://github.com/embeddings-benchmark/mteb/pull/6033), results in
+   [results#880](https://github.com/embeddings-benchmark/results/pull/880).
 
 ## Reproduce
 
